@@ -1,6 +1,6 @@
 # Early Network Intrusion Detection: Evaluating the Latency vs. Discriminative Capacity Trade-Off
 
-[![Conference Paper](https://img.shields.io/badge/Format-IEEE%20Conference-00629B.svg)](./conference_101719.pdf)
+[![Conference Paper](https://img.shields.io/badge/Format-IEEE%20Conference-00629B.svg)](./conference.pdf)
 [![Domain](https://img.shields.io/badge/Domain-Cybersecurity%20%26%20IoT%20NIDS-red.svg)]()
 [![ML Paradigm](https://img.shields.io/badge/ML-Unsupervised%20One--Class-brightgreen.svg)]()
 [![Dataset](https://img.shields.io/badge/Dataset-TON__IoT%20(PCAP%20%26%20Flow)-blue.svg)]()
@@ -47,8 +47,8 @@ Under a strict benign-calibrated operational threshold ($Q_{95}$), initial packe
 
 ## Repository Structure
 
-    ├── conference_101719.pdf      # Compiled IEEE conference paper (6-page main body + appendices)
-    ├── conference_101719.tex      # Complete LaTeX source code
+    ├── conference.pdf      # Compiled IEEE conference paper (6-page main body + appendices)
+    ├── conference.tex      # Complete LaTeX source code
     ├── IEEEtran.cls               # Official IEEEtran conference class file
     └── imgs/                      # High-resolution experimental figures (ROC, PR, MCC, latency, score distributions)
 
@@ -60,8 +60,8 @@ Under a strict benign-calibrated operational threshold ($Q_{95}$), initial packe
 
 If you wish to rebuild the PDF from source using `pdflatex`:
 
-    pdflatex conference_101719.tex
-    pdflatex conference_101719.tex
+    pdflatex conference.tex
+    pdflatex conference.tex
 
 ---
 

@@ -1,0 +1,479 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-tabla]{babel}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{url}
+\usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning}
+\graphicspath{{./imgs/}}
+
+\renewcommand{\abstractname}{Resumen}
+\renewcommand{\IEEEkeywordsname}{Palabras clave}
+\addto\captionsspanish{\renewcommand{\appendixname}{Anexos}}
+\AtBeginDocument{\renewcommand{\refname}{Referencias}}
+
+\begin{document}
+
+\title{Evaluación del compromiso entre latencia y capacidad discriminativa para la detección temprana de ciberataques}
+
+\author{\IEEEauthorblockN{Arina Bilan}
+\IEEEauthorblockA{\textit{Departamento de Ingeniería Informática} \\
+\textit{Universidad de Santiago de Chile (USACH)}\\
+Santiago, Chile \\
+arina.bilan@usach.cl}
+}
+
+\maketitle
+
+\begin{abstract}
+La propagación de ciberataques en infraestructuras IoT exige mecanismos de detección capaces de responder antes de que la amenaza produzca un daño significativo. Los Sistemas de Detección de Intrusiones (IDS) basados en flujos completos esperan el cierre de la sesión o la expiración de un temporizador de inactividad, lo que impone una latencia estructural. Este trabajo evalúa el compromiso entre latencia y capacidad discriminativa mediante aprendizaje no supervisado sobre el conjunto de datos TON\_IoT. Se comparan ventanas tempranas de $N \in \{1,3,5,10,20\}$ paquetes con la referencia de flujo completo, utilizando Isolation Forest y Autoencoders profundos ajustados exclusivamente con tráfico benigno. El diseño incorpora auditoría anti-fuga, particionado 70/15/15 con aislamiento no supervisado, escalado MinMax ajustado en entrenamiento, optimización bayesiana con Optuna y calibración del umbral en el cuantil $Q_{95}$ de validación benigna. En la campaña ejecutada, Isolation Forest con $N=1$ alcanzó el mejor equilibrio operacional ($\text{MCC}=0.7080$, $\text{F1}=0.8365$, $\text{AUPRC}=0.9938$ y $0.0088$~ms por muestra), mientras que el Autoencoder fue más robusto en flujo completo ($\text{MCC}=0.3972$, $\text{AUPRC}=0.9694$). Los resultados muestran que las firmas más discriminativas se concentran en el primer paquete y que la agregación completa diluye la decisión bajo umbrales estrictos. Se discute además que la latencia medida corresponde a inferencia algorítmica y se define la latencia operativa integral como línea de trabajo futuro.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Detección temprana de intrusiones, detección de anomalías, aprendizaje no supervisado, paquetes iniciales, TON\_IoT, latencia de inferencia.
+\end{IEEEkeywords}
+
+\section{Introducción}
+
+El crecimiento sostenido del tráfico de red, la expansión de dispositivos conectados y la sofisticación de los ciberataques han incrementado la necesidad de mecanismos de detección oportunos. Los Sistemas de Detección de Intrusiones (IDS) constituyen una línea de defensa fundamental, ya que identifican actividades maliciosas mediante el análisis continuo de las comunicaciones \cite{Alani2023TwoLayer}. En los últimos años, el aprendizaje automático y el aprendizaje profundo han impulsado IDS capaces de reconocer tanto ataques conocidos como desviaciones conductuales \cite{Ahmad2021,Mehedi2023,Ullah2024IDSINT}. No obstante, la literatura predominante, especialmente la supervisada, realiza la detección con información agregada de flujos completos o con un volumen considerable de paquetes \cite{Alani2022BotStop,Nguyen2025FedNIDS}.
+
+Ese enfoque introduce un retraso estructural entre el inicio de la comunicación y la alerta. El retraso no proviene únicamente del cómputo algorítmico, sino de la política de exportación del flujo: en el procedimiento de referencia, la decisión debe esperar el cierre de la conexión mediante banderas TCP \texttt{FIN}/\texttt{RST} o la expiración de una ventana de inactividad de 60 segundos para flujos TCP/UDP latentes \cite{Nandanwar2024,Bhayo2022SDN}. En ataques automatizados y de rápida propagación, como la inyección de \textit{malware} o las denegaciones de servicio distribuidas, cuando el modelo basado en flujo completo detecta la amenaza el contenido malicioso ya pudo ser entregado \cite{Khedr2023FMDADM,Nguyen2022EDIMA,Ullah2022RNN}.
+
+Para reducir ese intervalo, investigaciones recientes exploran el análisis de las etapas iniciales de la conexión \cite{Kim2022GAN,Liu2023}. La premisa es que los primeros paquetes, donde se negocian los protocolos de enlace y transporte, contienen patrones suficientes para separar el comportamiento benigno de una desviación temprana \cite{Nguyen2025FedNIDS}. Sin embargo, reducir el número de paquetes observados disminuye el contexto disponible y configura un compromiso entre rapidez y capacidad discriminativa. La literatura cercana fija ventanas estáticas, por ejemplo $N=32$ paquetes \cite{Khedr2023FMDADM}, o evalúa el tiempo únicamente como costo de inferencia \cite{Yang2022Griffin,Kim2022GAN}, sin caracterizar la degradación incremental del prefijo ni la espera física en red. Faltan estudios que cuantifiquen ese compromiso bajo aprendizaje estrictamente no supervisado y con métricas robustas al desbalance.
+
+\subsection{Planteamiento del problema, pregunta e hipótesis}
+
+El problema científico consiste en determinar cuánta información inicial se requiere para mantener una discriminación confiable sin sacrificar la oportunidad de la alerta. La pregunta que guía el estudio es: \textit{¿de qué manera afecta el tamaño progresivo de la ventana inicial de paquetes $N$ al compromiso entre latencia de respuesta y capacidad discriminativa en la detección de anomalías no supervisada, en comparación con el flujo completo?}
+
+La hipótesis de trabajo sostiene que la relación entre $N$ y el desempeño exhibe un comportamiento no lineal, con una región de micro-ventanas admisibles que equilibra la reducción temporal y la retención del rendimiento, medida mediante AUPRC y MCC, manteniendo la tasa de falsos positivos (FPR) dentro de márgenes tolerables. El alcance se restringe a la discriminación temprana de flujos etiquetados globalmente como maliciosos; no se afirma anticipación al primer evento malicioso ni prevención absoluta del daño. La latencia operativa se define de forma integral, pero la campaña ejecutada mide únicamente la inferencia algorítmica, distinción que se explicita en la discusión.
+
+\subsection{Contribuciones}
+
+\begin{enumerate}
+\item Un protocolo experimental reproducible sobre TON\_IoT que compara ventanas $N \in \{1,3,5,10,20\}$ con flujo completo bajo aislamiento no supervisado y auditoría anti-fuga.
+\item Una caracterización empírica del compromiso entre MCC, AUPRC, FPR y latencia de inferencia para Isolation Forest y Autoencoders profundos.
+\item Una discusión metodológica que separa la latencia algorítmica observada de la latencia operativa integral, y que delimita las condiciones bajo las cuales los resultados son extrapolables a pasarelas IoT.
+\end{enumerate}
+
+\section{Marco teórico y estado del arte}
+
+\subsection{Arquitecturas IoT, representación del tráfico y latencia operativa}
+
+Los nodos IoT poseen limitaciones de procesamiento, memoria y energía, por lo que la inspección de seguridad se sitúa con frecuencia en pasarelas bajo el paradigma de \textit{edge computing} \cite{Moustafa2020,Nguyen2022EDIMA}. Desde la perspectiva TCP/IP, las comunicaciones se agrupan en flujos bidireccionales identificados por la pentatupla canónica
+\begin{equation}
+\mathcal{F} = (\text{IP}_{\text{origen}}, \text{IP}_{\text{destino}}, \text{Puerto}_{\text{origen}}, \text{Puerto}_{\text{destino}}, \text{Protocolo}).
+\end{equation}
+El instante en que se extraen las características determina tanto la latencia como la validez temporal de los atributos \cite{Alani2022BotStop}. El modelado basado en flujo completo consolida descriptores globales al finalizar la sesión, mientras que el modelado basado en prefijos observa únicamente la subsecuencia $t_1<t_2<\dots<t_N$, con $N\le N_{\max}$, preservando metadatos de negociación, tamaños de cabecera, asimetría direccional y tiempos entre llegadas \cite{Kim2022GAN,Liu2023}. La extracción estrictamente secuencial evita incorporar información futura y replica la visibilidad de un sensor en línea.
+
+La latencia operativa integral se expresa como
+\begin{equation}
+L_{\text{total}}(x) = T_{\text{red}}(N) + T_{\text{ext}}(N) + T_{\text{inf}}(N),
+\end{equation}
+donde $T_{\text{red}}$ es la espera hasta recibir el paquete $N$, $T_{\text{ext}}$ el costo de extracción incremental y $T_{\text{inf}}$ el tiempo de inferencia. Esta descomposición es central para interpretar los resultados: la campaña reportada instrumenta $T_{\text{inf}}$, mientras que $T_{\text{red}}$ y $T_{\text{ext}}$ se analizan conceptualmente y se reservan para la validación operativa futura.
+
+\subsection{Detección de anomalías mediante aprendizaje de una clase}
+
+El aprendizaje de una clase modela la normalidad en lugar de trazar fronteras entre ataques conocidos \cite{Yang2022Griffin}. Dado un conjunto benigno $\mathcal{X}_b\subset\mathbb{R}^d$, se aprende una función de puntuación $s(x)$ y se activa una alerta si $s(x)>\theta$, con $\theta$ calibrado sobre cuantiles superiores de validación benigna.
+
+Isolation Forest construye un ensamble de $T$ árboles binarios mediante divisiones aleatorias sobre submuestras de tamaño $\psi$. La longitud de camino $h(x)$ mide la facilidad de aislamiento y se normaliza por el recorrido promedio $c(\psi)$ de un árbol binario no exitoso:
+\begin{equation}
+s_{\text{iForest}}(x)=2^{-\frac{\mathbb{E}[h(x)]}{c(\psi)}}.
+\end{equation}
+Valores cercanos a uno denotan anomalías aisladas en pocos cortes; trayectorias profundas corresponden a tráfico benigno denso. Su complejidad $O(T\psi\log\psi)$ y su baja huella de memoria lo hacen competitivo en nodos de borde.
+
+Un Autoencoder profundo aprende una variedad de baja dimensión mediante un codificador $f_{\phi}:\mathbb{R}^d\to\mathbb{R}^k$ y un decodificador $g_{\psi}:\mathbb{R}^k\to\mathbb{R}^d$, con $k<d$. Los parámetros se optimizan minimizando el error cuadrático medio de reconstrucción sobre tráfico benigno:
+\begin{equation}
+\mathcal{L}_{\text{AE}}(\phi,\psi)=\frac{1}{|\mathcal{X}_b|}\sum_{x\in\mathcal{X}_b}\|x-g_{\psi}(f_{\phi}(x))\|_2^2.
+\end{equation}
+La puntuación de anomalía es $s_{\text{AE}}(x)=\|x-\hat{x}\|_2^2$: las sesiones maliciosas se proyectan fuera del subespacio benigno y producen errores elevados.
+
+\subsection{Métricas robustas al desbalance y frontera de Pareto}
+
+Bajo desbalance severo, la exactitud global y el área bajo la curva ROC pueden resultar engañosas. Por ello se emplean dos métricas complementarias. El área bajo la curva Precision-Recall integra la precisión respecto de la exhaustividad:
+\begin{equation}
+\text{AUPRC}=\int_{0}^{1}\text{Precision}(r)\,dr,
+\end{equation}
+y su línea base aleatoria es la prevalencia de la clase positiva $\pi=P/(P+N)$. El coeficiente de correlación de Matthews evalúa la decisión binarizada:
+\begin{equation}
+\text{MCC}=\mkern-6mu\frac{TP\cdot TN-FP\cdot FN}{\sqrt{(TP+FP)(TP+FN)(TN+FP)(TN+FN)}}.
+\end{equation}
+Un MCC cercano a $+1$ exige acierto simultáneo en las cuatro celdas de la matriz de confusión, mientras que $0$ refleja un desempeño indistinguible del azar.
+
+La reducción de $N$ disminuye $L_{\text{total}}$ pero acota la información disponible. El problema resultante es multiobjetivo: minimizar la demora y maximizar la discriminación bajo una cota de falsas alarmas,
+\begin{equation}
+\min_{x}\;L_{\text{total}}(x),\qquad \max_{x}\;\text{AUPRC}(x),\qquad \text{s.a.}\;\;\text{FPR}(x)\le\alpha_{\text{tol}}.
+\end{equation}
+Una configuración $x_A$ domina a $x_B$ si no es peor en ambos objetivos y mejora al menos uno; el conjunto de soluciones no dominadas conforma la frontera de Pareto, sobre la cual se identifica el punto de operación admisible. Agregar latencia y AUPRC mediante pesos lineales introduciría sesgos subjetivos, por lo que la comparación se realiza en el plano latencia--desempeño.
+
+\subsection{Estado del arte y brecha científica (2021--2026)}
+
+La revisión sistemática siguió las directrices de Kitchenham \cite{Kitchenham2007} y el protocolo PRISMA, con búsqueda en Web of Science y Scopus para el periodo 2021--2026. Los estudios primarios se agrupan en tres corrientes. La primera corresponde a IDS basados en flujos completos, que emplean redes recurrentes, \textit{transformers} y aprendizaje por transferencia sobre BOT-IoT, UNSW-NB15 o TON\_IoT \cite{Ahmad2021,Shafiq2021,Ullah2022RNN,Zhao2022,Mehedi2023,Ullah2024IDSINT,Nandanwar2024}. Aunque reportan alta exactitud, dependen de estadísticas calculadas al finalizar la sesión y no generan alertas durante el establecimiento de la conexión.
+
+La segunda corriente analiza paquetes individuales o prefijos truncados en entornos IoT y SDN \cite{Alani2022BotStop,Bhayo2022SDN,Nguyen2022EDIMA,Khedr2023FMDADM}. Trabajos recientes proponen marcos federados y extractores ligeros a nivel de paquete \cite{Nguyen2025FedNIDS,Alqahtani2025}, pero suelen restringirse a ataques específicos o fijar una ventana única, sin explorar la sensibilidad al reducir progresivamente el prefijo. La tercera corriente combina atributos de paquete y flujo, o emplea autoencoders, redes generativas y teoría de evidencia para la detección temprana \cite{Kim2022GAN,Yang2022Griffin,Qiu2022,Alani2023TwoLayer,Liu2023}. La literatura más reciente investiga la reconstrucción de prefijos y los autoencoders compactos de baja latencia \cite{Zou2025,Chen2026}; sin embargo, la evaluación temporal se acota al tiempo de inferencia en CPU/GPU y no modela la espera física en red ni una frontera de Pareto bajo desbalance natural.
+
+De la síntesis se desprenden tres vacíos: ausencia de caracterización incremental de micro-ventanas bajo aislamiento de una clase; omisión de la latencia física de observación en red; y falta de criterios multiobjetivo bajo prevalencia natural. El Anexo A (Tabla III) presenta la comparación detallada de los trece estudios primarios y delimita la brecha que este trabajo aborda.
+
+\section{Metodología}
+
+\subsection{Diseño experimental en dos etapas}
+
+El estudio emplea TON\_IoT en dos etapas. La línea base de flujo completo utiliza el archivo procesado \texttt{train\_test\_network.csv}, con 211\,043 registros de métricas agregadas. La evaluación temprana procesa capturas PCAP crudas y diseca cada sesión para extraer características de los primeros $N$ paquetes, con $N\in\{1,3,5,10,20\}$. Esta separación permite contrastar el máximo rendimiento de referencia con la inspección granular, aunque introduce una diferencia de representación entre la línea base tabular y las ventanas derivadas de PCAP, la cual se retoma en la discusión. El pipeline completo se detalla en el Anexo B (Fig. 3).
+
+\subsection{Auditoría anti-fuga y preprocesamiento}
+
+Antes del entrenamiento se realizó una auditoría cuantitativa sobre la línea base para prevenir fuga de información. Se eliminaron 34 variables según tres criterios: fuga estructural, asociada a campos calculados después del cierre de sesión o a marcas del analizador; fuga por cardinalidad, correspondiente a cuasi-identificadores con más de 25 valores únicos, como direcciones IP, puertos y metadatos contextuales; y fuga por asimetría de clase, referida a atributos categóricos con diferencias superiores a 20 puntos porcentuales entre tráfico benigno y malicioso.
+
+Posteriormente se reemplazaron valores infinitos por \texttt{NaN}, se eliminaron duplicados exactos, se imputaron nulos numéricos con la mediana y se aplicó codificación \textit{one-hot} a las columnas categóricas restantes (\texttt{proto}, \texttt{service} y \texttt{conn\_state}). El vector final quedó compuesto por $D=29$ características cuantitativas continuas. En las ventanas tempranas, las estadísticas indefinidas, como la varianza del tiempo entre llegadas en $N=1$, se representaron con una constante neutra y un indicador de disponibilidad, evitando imputaciones basadas en información futura.
+
+\subsection{Particionado, aislamiento y escalado}
+
+La campaña ejecutada aplicó un particionado estratificado 70/15/15 sobre el tráfico. Los conjuntos de entrenamiento y validación se compusieron exclusivamente de tráfico benigno, mientras que el conjunto de prueba retuvo la totalidad del tráfico reservado, con una prevalencia de ataque cercana a $0.75$. El escalador \texttt{MinMaxScaler} se ajustó estrictamente sobre el entrenamiento benigno y se aplicó sobre validación y prueba, de modo que el modelo no conoce el rango global de los ataques. El protocolo definitivo de la tesis contempla además un agrupamiento por dispositivo o bloque temporal para evitar fuga por identificadores compartidos; esa variante se reporta como extensión metodológica y no se ejecutó en esta campaña.
+
+\subsection{Modelos y optimización bayesiana}
+
+Se implementaron dos familias no supervisadas. Isolation Forest se configuró con un ensamble de árboles y se exploraron el número de estimadores en $[100,300]$ y el tamaño de muestra en $\{256,512,1024,2048\}$, manteniendo la contaminación automática. El Autoencoder denso simétrico tipo \textit{bottleneck} varió la dimensión latente en $[4,12]$, la tasa de aprendizaje en $[10^{-4},10^{-2}]$, el \textit{dropout} en $[0,0.1]$ y la activación entre \texttt{relu} y \texttt{tanh}, con parada temprana sobre la pérdida MSE de validación benigna. La optimización se automatizó con Optuna y el muestreador bayesiano TPE, con 20 iteraciones por modelo. Los óptimos se reentrenaron sobre la unión del entrenamiento y la validación benignos antes de la evaluación final.
+
+\subsection{Calibración de umbrales, métricas y pruebas de cordura}
+
+Las puntuaciones se orientaron de forma creciente: $-\text{score\_samples}(x)$ para Isolation Forest y el error MSE para el Autoencoder. El umbral $\tau$ se calibró como el cuantil 95\,\% ($Q_{95}$) de la distribución de validación benigna, lo que impone un límite nominal de FPR cercano al 5\,\% en condición normal. Se reportaron MCC, F1 macro, exactitud balanceada, AUPRC, ROC-AUC, FPR, TPR y latencia de inferencia en milisegundos por muestra. La latencia corresponde al tiempo computacional promedio para procesar un registro y emitir la puntuación; no incluye la espera en red ni la extracción incremental.
+
+Se ejecutaron tres controles. La importancia por permutación midió la caída de AUPRC al perturbar cada característica. La ablación extrema reentrenó Isolation Forest con solo cuatro variables básicas (\texttt{proto\_tcp}, \texttt{proto\_udp}, \texttt{duration}, \texttt{src\_bytes}). La prueba de cordura evaluó matrices sintéticas uniformes $U(0,1)$ para verificar que las métricas colapsaran hacia la prevalencia de la clase positiva.
+
+\section{Resultados y discusión}
+
+\subsection{Desempeño en flujo completo}
+
+La Tabla I resume el desempeño de ambos detectores sobre el conjunto de prueba de flujo completo con umbral $Q_{95}$. El Autoencoder superó a Isolation Forest en MCC ($0.3972$ frente a $0.1382$), F1 macro ($0.5977$ frente a $0.3424$), exactitud balanceada ($0.7222$ frente a $0.5530$) y AUPRC ($0.9694$ frente a $0.9428$). Ambos modelos presentaron una capacidad de ranking similar, con ROC-AUC de $0.9129$ y $0.9154$, pero la decisión binarizada fue más favorable al Autoencoder, que recuperó el $48.63$\,\% de los ataques con un FPR de $4.19$\,\%. Isolation Forest, en cambio, se mantuvo conservador: su FPR fue algo menor ($4.65$\,\%) pero su TPR cayó a $15.25$\,\%. En costo computacional, el Autoencoder también fue más rápido en esta configuración ($0.0529$ frente a $0.0753$~ms por muestra).
+
+\begin{table}[htbp]
+\caption{Métricas de detección e inferencia en el conjunto de prueba de flujo completo con umbral $Q_{95}$.}
+\label{tab:resultados_modelos}
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+\textbf{Métrica} & \textbf{Isolation Forest} & \textbf{Autoencoder} \\
+\midrule
+MCC & 0.1382 & \textbf{0.3972} \\
+F1 macro & 0.3424 & \textbf{0.5977} \\
+Exactitud balanceada & 0.5530 & \textbf{0.7222} \\
+ROC-AUC & 0.9129 & \textbf{0.9154} \\
+AUPRC & 0.9428 & \textbf{0.9694} \\
+FPR & \textbf{0.0465} & 0.0419 \\
+TPR / recall & 0.1525 & \textbf{0.4863} \\
+Latencia (ms/muestra) & 0.0753 & \textbf{0.0529} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Desempeño en micro-ventanas de paquetes}
+
+La Tabla II presenta la evolución de las métricas al variar $N$ sobre las capturas PCAP. El hallazgo principal es que el máximo operacional se ubica en $N=1$: Isolation Forest alcanzó $\text{MCC}=0.7080$, $\text{F1}=0.8365$, $\text{AUPRC}=0.9938$ y una latencia de $0.0088$~ms, mientras que el Autoencoder obtuvo $\text{MCC}=0.5546$, $\text{AUPRC}=0.9678$ y $0.0332$~ms. Al expandir la ventana, el MCC decrece de forma marcada y llega a $0.1085$ (Isolation Forest) y $0.0903$ (Autoencoder) en flujo completo. Este patrón indica que las firmas más discriminativas se concentran en el encabezado y en el primer intercambio de paquetes, y que la agregación posterior diluye la anomalía bajo un umbral fijo.
+
+\begin{table*}[htbp]
+\caption{Métricas de detección y latencia de inferencia para ventanas $N$ y flujo completo sobre capturas PCAP.}
+\label{tab:resumen_ventanas}
+\centering
+\small
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Modelo / ventana} & \textbf{MCC} & \textbf{F1 macro} & \textbf{AUPRC} & \textbf{ROC-AUC} & \textbf{FPR} & \textbf{Latencia (ms)} \\
+\midrule
+\textbf{Isolation Forest} & & & & & & \\
+$N=1$ & \textbf{0.7080} & \textbf{0.8365} & 0.9938 & 0.9712 & 0.0337 & 0.0088 \\
+$N=3$ & 0.3170 & 0.5052 & 0.9922 & 0.9751 & 0.0168 & \textbf{0.0050} \\
+$N=5$ & 0.2211 & 0.3821 & 0.9925 & 0.9724 & 0.0144 & 0.0074 \\
+$N=10$ & 0.3344 & 0.5233 & \textbf{0.9949} & \textbf{0.9774} & 0.0144 & 0.0103 \\
+$N=20$ & 0.3239 & 0.5115 & 0.9937 & 0.9675 & 0.0144 & 0.0102 \\
+Flujo completo & 0.1085 & 0.2163 & 0.9913 & 0.9638 & \textbf{0.0096} & 0.0112 \\
+\midrule
+\textbf{Autoencoder} & & & & & & \\
+$N=1$ & \textbf{0.5546} & \textbf{0.7308} & 0.9678 & 0.7973 & 0.0385 & 0.0332 \\
+$N=3$ & 0.4873 & 0.6702 & 0.9885 & 0.9523 & 0.0144 & 0.0328 \\
+$N=5$ & 0.2898 & 0.4715 & 0.9853 & 0.9283 & 0.0144 & \textbf{0.0320} \\
+$N=10$ & 0.2725 & 0.4501 & \textbf{0.9928} & \textbf{0.9695} & 0.0144 & \textbf{0.0320} \\
+$N=20$ & 0.2380 & 0.4030 & 0.9716 & 0.8255 & 0.0120 & 0.0335 \\
+Flujo completo & 0.0903 & 0.1896 & 0.9916 & 0.9629 & \textbf{0.0072} & 0.0326 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+A diferencia del MCC, las métricas independientes del umbral se mantuvieron altas en casi todas las configuraciones. En Isolation Forest, el ROC-AUC varió entre $0.9638$ y $0.9774$ y el AUPRC entre $0.9913$ y $0.9949$; en el Autoencoder, el AUPRC se mantuvo entre $0.9678$ y $0.9928$, aunque su ROC-AUC cayó a $0.7973$ en $N=1$ y a $0.8255$ en $N=20$. Esto sugiere que la capacidad de ordenar muestras es robusta, pero que la posición relativa de las puntuaciones respecto del umbral $Q_{95}$ cambia con la ventana. La Fig. 1 ilustra la evolución del MCC y la Fig. 2 compara la latencia de inferencia.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\linewidth]{evolucion_mcc.png}
+\caption{Evolución del MCC según el tamaño de la ventana $N$ y el flujo completo.}
+\label{fig:evolucion_mcc}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\linewidth]{latencia.png}
+\caption{Latencia de inferencia por muestra para Isolation Forest y Autoencoder.}
+\label{fig:latencia_modelos}
+\end{figure}
+
+La latencia de inferencia favorece a Isolation Forest en todo el rango: entre $0.0050$ y $0.0112$~ms, frente a $0.0320$--$0.0335$~ms del Autoencoder. El costo del Autoencoder es prácticamente constante, lo que refleja la sobrecarga fija de la propagación hacia adelante y sugiere que reducir $N$ no disminuye su tiempo de cómputo, aunque sí reduciría la espera de red. Isolation Forest, en cambio, muestra una variación menor y conserva tiempos sub-milisegundo, adecuados para un despliegue en el borde.
+
+\subsection{Discusión: del rendimiento observado a la latencia operativa}
+
+Tres lecturas se desprenden de los resultados. Primero, la hipótesis de un óptimo interior no se confirma en el rango evaluado: el máximo de MCC ocurre en el extremo $N=1$ y no en una ventana intermedia. Esto no invalida la existencia de un compromiso, pero desplaza la discusión desde la búsqueda de un punto de inflexión hacia la pregunta de si un solo paquete contiene suficiente señal para la tarea y el conjunto de datos empleados. La respuesta empírica es afirmativa para Isolation Forest en esta campaña, con la cautela de que el conjunto de prueba tiene una prevalencia de ataque alta ($\approx 0.75$), lo que eleva la línea base del AUPRC y facilita valores agregados altos.
+
+Segundo, la brecha entre AUPRC y MCC revela que el problema no es solo de separabilidad global, sino de calibración del umbral. El umbral $Q_{95}$ se fija sobre validación benigna y no se adapta a la distribución de prueba; por ello, una fracción de ataques con puntuaciones cercanas al límite queda clasificada como benigna. En flujo completo, la distribución de puntuaciones se traslapa más con la masa benigna y el MCC cae aunque el AUPRC permanezca alto. Este comportamiento es consistente con la literatura que reporta métricas agregadas favorables pero decisiones operativas frágiles \cite{Yang2022Griffin,Kim2022GAN}.
+
+Tercero, la latencia reportada es algorítmica. La latencia operativa integral de la ecuación (2) incluye la espera hasta el paquete $N$ y la extracción incremental, componentes que no se instrumentaron en esta campaña. Por construcción, $T_{\text{red}}$ crece con $N$, de modo que las ventanas pequeñas conservan una ventaja potencial que los números de la Tabla II no cuantifican. La comparación entre $N=1$ y flujo completo, por tanto, no debe interpretarse como una reducción total de latencia de dos órdenes de magnitud, sino como una reducción del costo de inferencia junto con una hipótesis plausible de ahorro en red. Cerrar esa brecha requiere registrar marcas de tiempo del PCAP, medir la extracción secuencial y repetir el experimento en una pasarela o entorno de borde controlado. Esta separación es, en sí misma, un aporte metodológico: evita confundir el tiempo de cómputo con el tiempo de respuesta del sistema.
+
+\subsection{Limitaciones y trabajo futuro}
+
+La campaña presenta limitaciones que acotan la generalización. La línea base de flujo completo proviene de un CSV preprocesado, mientras que las ventanas se extraen de PCAP; aunque ambas representaciones buscan describir la misma sesión, difieren en construcción y disponibilidad de atributos. El particionado fue estratificado y no agrupado por dispositivo, por lo que persiste el riesgo de fuga por identificadores compartidos. No se reportaron intervalos de confianza por \textit{bootstrap} ni corrección de comparaciones múltiples, y la prueba de cordura con ruido alcanzó un AUPRC de $0.7517$, cercano a la prevalencia, lo que confirma el colapso esperado pero también recuerda que el conjunto de prueba es exigente en prevalencia. La ablación con cuatro variables redujo el AUPRC a $0.8920$, evidenciando que el espacio de 29 características aporta información, aunque las variables de volumen conservan poder predictivo.
+
+Como trabajo futuro se propone: instrumentar la latencia operativa completa, incluyendo $T_{\text{red}}$ y $T_{\text{ext}}$; adoptar un particionado agrupado por dispositivo o bloque temporal; repetir la campaña con múltiples semillas y remuestreo por bloques para estimar incertidumbre; calibrar umbrales dinámicos en función de la ventana; y evaluar la transferencia a otras capturas IoT. También resulta prioritario comparar la línea base CSV con una extracción de flujo completo desde PCAP para aislar el efecto de la representación.
+
+\section{Conclusiones}
+
+Este trabajo evaluó el compromiso entre latencia y capacidad discriminativa en la detección temprana de ciberataques mediante aprendizaje no supervisado sobre TON\_IoT. Los resultados permiten concluir que:
+
+\begin{enumerate}
+\item La inspección de un solo paquete con Isolation Forest constituye la configuración más eficiente de la campaña, con $\text{MCC}=0.7080$, $\text{F1}=0.8365$, $\text{AUPRC}=0.9938$ y $0.0088$~ms por muestra.
+\item La agregación completa del flujo diluye las firmas iniciales y reduce el MCC operacional a $0.1085$ en Isolation Forest y $0.0903$ en el Autoencoder, pese a mantener un AUPRC alto.
+\item El Autoencoder es más robusto en flujo completo ($\text{MCC}=0.3972$), lo que lo posiciona para auditoría fuera de línea, mientras que Isolation Forest ofrece el mejor equilibrio para respuesta temprana.
+\item Las pruebas anti-fuga y de cordura respaldan la ausencia de atajos artificiales, aunque la latencia medida debe interpretarse como inferencia algorítmica y no como latencia operativa integral.
+\end{enumerate}
+
+La pregunta de investigación se responde señalando que, en el rango $N\in\{1,3,5,10,20\}$, el compromiso no adopta un óptimo interior: el mejor balance observado se obtiene en $N=1$. La validación definitiva requiere medir la espera en red y la extracción incremental, así como repetir el diseño con particionado agrupado y estimación de incertidumbre. Con esas extensiones, el marco propuesto permitirá construir una frontera de Pareto accionable para el diseño de IDS ligeros y de baja latencia en pasarelas IoT.
+
+\begin{thebibliography}{00}
+
+\bibitem{Moustafa2020}
+N. Moustafa, ``TON\_IoT datasets: a new generation dataset of IoT and IIoT for cybersecurity research,'' \textit{IEEE Access}, vol. 8, pp. 165130--165150, 2020.
+
+\bibitem{Ahmad2021}
+Z. Ahmad, A. S. Khan, C. W. Shiang, J. Abdullah, and F. Ahmad, ``Network intrusion detection system: a systematic study of machine learning and deep learning approaches,'' \textit{Transactions on Emerging Telecommunications Technologies}, vol. 32, no. 1, Art. e4150, 2021.
+
+\bibitem{Mehedi2023}
+S. T. Mehedi, A. Anwar, Z. Rahman, K. Ahmed, and R. Islam, ``Dependable intrusion detection system for IoT: a deep transfer learning based approach,'' \textit{IEEE Transactions on Industrial Informatics}, vol. 19, no. 1, pp. 1006--1017, 2023.
+
+\bibitem{Nandanwar2024}
+H. Nandanwar and R. Katarya, ``Deep learning enabled intrusion detection system for industrial IoT environment,'' \textit{Expert Systems with Applications}, vol. 249, Art. 123808, 2024.
+
+\bibitem{Liu2023}
+J. Liu, M. Simsek, M. Nogueira, and B. Kantarci, ``Multidomain transformer-based deep learning for early detection of network intrusion,'' \textit{IEEE Internet of Things Journal}, early access, 2023.
+
+\bibitem{Ullah2022RNN}
+I. Ullah and Q. H. Mahmoud, ``Design and development of RNN anomaly detection model for IoT networks,'' \textit{IEEE Access}, vol. 10, pp. 62722--62750, 2022.
+
+\bibitem{Ullah2024IDSINT}
+F. Ullah, S. Ullah, G. Srivastava, and J. C.-W. Lin, ``IDS-INT: intrusion detection system using transformer-based transfer learning for imbalanced network traffic,'' \textit{Digital Communications and Networks}, vol. 10, no. 1, pp. 190--204, 2024.
+
+\bibitem{Nguyen2022EDIMA}
+A. Kumar, M. Shridhar, S. Swaminathan, and T. J. Lim, ``Machine learning-based early detection of IoT botnets using network-edge traffic,'' \textit{Computers \& Security}, vol. 117, Art. 102693, 2022.
+
+\bibitem{Kim2022GAN}
+T. Kim and W. Pak, ``Early detection of network intrusions using a GAN-based one-class classifier,'' \textit{IEEE Access}, vol. 10, pp. 119357--119367, 2022.
+
+\bibitem{Nguyen2025FedNIDS}
+Q. H. Nguyen, S. Hore, A. Shah, T. Le, and N. D. Bastian, ``FedNIDS: a federated learning framework for packet-based network intrusion detection,'' \textit{Digital Threats: Research and Practice}, vol. 6, no. 1, Art. 4, 2025.
+
+\bibitem{Khedr2023FMDADM}
+W. I. Khedr, A. E. Gouda, and E. R. Mohamed, ``FMDADM: a multi-layer DDoS attack detection and mitigation framework using machine learning for stateful SDN-based IoT networks,'' \textit{IEEE Access}, vol. 11, pp. 28934--28954, 2023.
+
+\bibitem{Bhayo2022SDN}
+J. Bhayo, R. Jafaq, A. Ahmed, S. Hameed, and S. A. Shah, ``A time-efficient approach toward DDoS attack detection in IoT network using SDN,'' \textit{IEEE Internet of Things Journal}, vol. 9, no. 5, pp. 3612--3630, 2022.
+
+\bibitem{Alani2022BotStop}
+M. M. Alani, ``BotStop: packet-based efficient and explainable IoT botnet detection using machine learning,'' \textit{Computer Communications}, vol. 193, pp. 53--62, 2022.
+
+\bibitem{Yang2022Griffin}
+L. Yang, Y. Song, S. Gao, A. Hu, and B. Xiao, ``Griffin: real-time network intrusion detection system via ensemble of autoencoder in SDN,'' \textit{IEEE Transactions on Network and Service Management}, vol. 19, no. 3, pp. 2269--2281, 2022.
+
+\bibitem{Alani2023TwoLayer}
+M. M. Alani and A. I. Awad, ``An intelligent two-layer intrusion detection system for the Internet of Things,'' \textit{IEEE Transactions on Industrial Informatics}, vol. 19, no. 1, pp. 683--692, 2023.
+
+\bibitem{Kitchenham2007}
+B. Kitchenham and S. Charters, ``Guidelines for performing systematic literature reviews in software engineering,'' Keele University and Durham University Joint Report, EBSE 2007-001, 2007.
+
+\bibitem{Qiu2022}
+W. C. Qiu, Y. H. Ma, X. Z. Chen, H. Y. Yu, and L. X. Chen, ``Hybrid intrusion detection system based on Dempster-Shafer evidence theory,'' \textit{Computers \& Security}, vol. 117, Art. 102709, 2022.
+
+\bibitem{Shafiq2021}
+M. Shafiq, Z. Tian, A. K. Bashir, X. Du, and M. Guizani, ``CorrAUC: a malicious Bot-IoT traffic detection method in IoT network using machine-learning techniques,'' \textit{IEEE Internet of Things Journal}, vol. 8, no. 5, pp. 3242--3254, 2021.
+
+\bibitem{Zhao2022}
+R. Zhao, G. Gui, Z. Xue, J. Yin, T. Ohtsuki, B. Adebisi, and H. Gacanin, ``A novel intrusion detection method based on lightweight neural network for Internet of Things,'' \textit{IEEE Internet of Things Journal}, vol. 9, no. 12, pp. 9960--9972, 2022.
+
+\bibitem{Alqahtani2025}
+H. Alqahtani and G. Kumar, ``Lightweight packet-level intrusion detection for edge-enabled IoT networks using deep feature extraction,'' \textit{IEEE Internet of Things Journal}, vol. 12, no. 4, pp. 4112--4125, 2025.
+
+\bibitem{Zou2025}
+L. Zou, H. Wang, W. Zhang, and J. Li, ``Real-time unsupervised anomaly detection in IoT gateways via early flow prefix reconstruction,'' \textit{Computers \& Security}, vol. 148, Art. 104128, 2025.
+
+\bibitem{Chen2026}
+Y. Chen, M. Liu, X. Sun, and K. Zhao, ``Latency-aware one-class intrusion detection for industrial IoT traffic using compact autoencoders,'' \textit{Future Generation Computer Systems}, vol. 174, Art. 107942, 2026.
+
+\end{thebibliography}
+
+\clearpage
+\appendix
+
+\section*{Anexo A. Síntesis comparativa de la revisión sistemática}
+
+La Tabla III contrasta los trece estudios primarios más cercanos según su paradigma de aprendizaje, unidad de análisis, exploración incremental de prefijos, medición de latencia y métricas empleadas. La última fila delimita la brecha que aborda este trabajo.
+
+\begin{table*}[htbp]
+\centering
+\caption{Síntesis comparativa de estudios primarios de la revisión sistemática (2021--2026).}
+\label{tab:slr}
+\scriptsize
+\setlength{\tabcolsep}{1.8pt}
+\renewcommand{\arraystretch}{1.12}
+\begin{tabularx}{\textwidth}{p{1.05cm} p{0.5cm} p{1.45cm} c c p{1.75cm} c p{2.0cm} X}
+\toprule
+\textbf{Ref.} & \textbf{Año} & \textbf{Conjunto de datos} & \textbf{Flujo completo} & \textbf{Paquetes iniciales} & \textbf{Paquetes ($N$) evaluados} & \textbf{Mide latencia} & \textbf{Métricas clave} & \textbf{Limitación principal} \\
+\midrule
+\cite{Shafiq2021} & 2021 & Bot-IoT & Sí & No & N/A & No & Acc, Prec, Rec, F1, AUC & Solo características de flujo completo; no evalúa ventanas ni latencia. \\
+\cite{Ullah2022RNN} & 2022 & BoT-IoT y otros & Sí & No & N/A & No & Acc, Prec, Rec, F1 & Requiere datos agregados; no analiza detección temprana. \\
+\cite{Ullah2024IDSINT} & 2024 & UNSW-NB15, CIC-IDS2017 & Sí & No & N/A & No & Acc, Prec, Rec, F1 & Transformer sobre flujo completo; no reduce información inicial. \\
+\cite{Zhao2022} & 2022 & UNSW-NB15, CIC-IDS2017 & Sí & No & N/A & No & Acc, Prec, Rec, F1 & Optimiza complejidad, pero depende de la sesión completa. \\
+\cite{Nguyen2022EDIMA} & 2022 & IoT malware y públicos & No & Sí & Agregado en pasarela & No & Acc, TPR, FPR & Detección en pasarela; no evalúa prefijos progresivos por flujo. \\
+\cite{Kim2022GAN} & 2022 & CICIDS2017 & No & Sí & Secuencia incremental & No & Acc, Prec, Rec, F1 & No analiza el compromiso entre $N$ fijo y latencia. \\
+\cite{Nguyen2025FedNIDS} & 2025 & Conjuntos reales & No & Sí & Nivel de paquete & No & Acc, Prec, Rec, F1 & Aprendizaje federado; no estudia ventanas tempranas ni el compromiso. \\
+\cite{Khedr2023FMDADM} & 2023 & Mininet-IoT & No & Sí & $N=32$ fijo & No & Acc, Prec, Rec, F1 & Restringido a DDoS en SDN; no varía $N$. \\
+\cite{Bhayo2022SDN} & 2022 & SD-IoT & No & Sí & Sesión / carga inicial & No & Acc, tiempo de detección & Orientado a DDoS; no cuantifica ventanas de paquetes. \\
+\cite{Alani2022BotStop} & 2022 & IoT botnet & No & Sí & 7 características & No & Acc, Prec, Rec, F1 & No evalúa la anticipación según el número de paquetes. \\
+\cite{Yang2022Griffin} & 2022 & Conjuntos públicos & No & Sí & Secuencia de paquetes & Sí & Acc, FPR, latencia & No analiza el compromiso variando $N$. \\
+\cite{Alani2023TwoLayer} & 2023 & Tráfico IoT & Sí & Sí & Híbrido & No & Acc, Prec, Rec, F1 & Mantiene dependencia de métricas de flujo completo. \\
+\cite{Qiu2022} & 2022 & Públicos y reales & Sí & Sí & Primeros $N$ + flujo & No & Acc, Prec, Rec, F1 & No cuantifica el compromiso ni la latencia de inferencia. \\
+\midrule
+\textbf{Propuesta} & \textbf{2026} & \textbf{TON\_IoT} & \textbf{Línea base} & \textbf{Sí} & \textbf{$N\in\{1,3,5,10,20\}$} & \textbf{Sí} & \textbf{MCC, FPR, AUPRC, latencia} & \textbf{Evaluación sistemática del compromiso latencia--discriminación en ventanas tempranas.} \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\section*{Anexo B. Pipeline metodológico}
+
+La Fig. 3 resume las seis fases del pipeline: adquisición y estrategia en dos etapas, auditoría anti-fuga, particionado y escalado aislado, modelado y optimización bayesiana, calibración de umbrales con evaluación de métricas, y validación anti-fuga con pruebas de cordura.
+
+\begin{figure*}[htbp]
+\centering
+\resizebox{0.94\textwidth}{!}{%
+\begin{tikzpicture}[
+    node distance = 0.45cm,
+    block/.style = {
+        draw=blue!80!black,
+        fill=blue!5,
+        rectangle,
+        rounded corners=4pt,
+        align=center,
+        inner sep=6pt,
+        text width=15cm,
+        font=\small
+    },
+    arrow/.style = {
+        -{Latex[scale=1.2]},
+        ultra thick,
+        color=blue!70!black
+    }
+]
+\node [block] (step1) {
+\textbf{\color{blue!90!black} Fase 1: adquisición de datos y estrategia experimental progresiva} \\[2pt]
+\textbf{Línea base:} TON\_IoT (\texttt{train\_test\_network.csv}, 211\,043 registros) \\
+\textbf{Evaluación granular:} micro-ventanas de paquetes iniciales ($N\in\{1,3,5,10,20\}$) desde capturas PCAP
+};
+\node [block, below=of step1] (step2) {
+\textbf{\color{blue!90!black} Fase 2: auditoría anti-fuga y sanitización} \\[2pt]
+\textbf{Auditoría:} cardinalidad ($>25$), asimetría de clases ($\Delta>20$ pp) y marcas post-flujo \\
+\textbf{Filtrado:} 34 columnas eliminadas $\rightarrow$ deduplicación $\rightarrow$ imputación y \textit{one-hot encoding} (29 características)
+};
+\node [block, below=of step2] (step3) {
+\textbf{\color{blue!90!black} Fase 3: particionado estratificado y escalado aislado} \\[2pt]
+\textbf{División:} 70\,\% entrenamiento / 15\,\% validación / 15\,\% prueba \\
+\textbf{Aislamiento:} entrenamiento y validación solo con tráfico benigno; escalado MinMax ajustado en entrenamiento
+};
+\node [block, below=of step3] (step4) {
+\textbf{\color{blue!90!black} Fase 4: modelado no supervisado y optimización bayesiana} \\[2pt]
+\textbf{Isolation Forest:} $n\_estimators$, $max\_samples$ y contaminación automática \\
+\textbf{Autoencoders:} dimensión latente, tasa de aprendizaje, \textit{dropout}, activación y parada temprana
+};
+\node [block, below=of step4] (step5) {
+\textbf{\color{blue!90!black} Fase 5: calibración de umbrales y evaluación} \\[2pt]
+\textbf{Puntuación:} $-\text{score\_samples}$ (iForest) y MSE (Autoencoder) \\
+\textbf{Umbral:} cuantil $Q_{95}$ sobre validación benigna \\
+\textbf{Métricas:} MCC, F1 macro, exactitud balanceada, AUPRC, ROC-AUC, FPR, TPR y latencia
+};
+\node [block, below=of step5] (step6) {
+\textbf{\color{blue!90!black} Fase 6: validación anti-fuga y pruebas de cordura} \\[2pt]
+\textbf{Permutación:} importancia según caída de AUPRC \\
+\textbf{Ablación y cordura:} subconjunto reducido de características y ruido uniforme $U(0,1)$
+};
+\draw [arrow] (step1) -- (step2);
+\draw [arrow] (step2) -- (step3);
+\draw [arrow] (step3) -- (step4);
+\draw [arrow] (step4) -- (step5);
+\draw [arrow] (step5) -- (step6);
+\end{tikzpicture}%
+}
+\caption{Pipeline metodológico para la detección no supervisada de anomalías en redes IoT mediante micro-ventanas de paquetes iniciales.}
+\label{fig:metodologia_pipeline_nosupervisado}
+\end{figure*}
+
+\section*{Anexo C. Figuras complementarias}
+
+Las Figs. 4 y 5 presentan las curvas ROC y Precision-Recall del conjunto de prueba para ambos modelos en flujo completo. Las Figs. 6 y 7 muestran la distribución de puntuaciones y el umbral $Q_{95}$. Las Figs. 8 y 9 extienden el análisis a las curvas ROC y Precision-Recall por ventana $N$.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{curva_roc_test.png}
+\caption{Curvas ROC en el conjunto de prueba para Isolation Forest y Autoencoder.}
+\label{fig:curva_roc}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{curva_precision_recall_test.png}
+\caption{Curvas Precision-Recall en el conjunto de prueba para ambos detectores.}
+\label{fig:curva_pr}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{distribucion_scores_iforest.png}
+\caption{Distribución de puntuaciones de anomalía de Isolation Forest en flujo completo.}
+\label{fig:dist_iforest}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{distribucion_scores_autoencoder.png}
+\caption{Distribución del error de reconstrucción del Autoencoder en escala logarítmica.}
+\label{fig:dist_autoencoder}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{curva_roc_ventanas.png}
+\caption{Curvas ROC de Isolation Forest para las ventanas $N$ y el flujo completo.}
+\label{fig:roc_iforest_ventanas}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{curva_precision_recall_ventanas.png}
+\caption{Curvas Precision-Recall del Autoencoder para las ventanas $N$.}
+\label{fig:pr_ae_ventanas}
+\end{figure}
+
+\section*{Anexo D. Reproducibilidad}
+
+Para favorecer la reproducibilidad de la auditoría anti-fuga, del análisis de micro-ventanas y de la evaluación no supervisada, el código y los artefactos de la campaña se encuentran disponibles en \url{https://github.com/arinabilan/Taller_Investigacion}. La documentación incluye los scripts de preprocesamiento, la configuración de Optuna y los procedimientos de calibración de umbrales.
+
+\end{document}
