@@ -52,7 +52,7 @@ Under a strict benign-calibrated operational threshold ($Q_{95}$), initial packe
     ├── IEEEtran.cls               # Official IEEEtran conference class file
     └── imgs/                      # High-resolution experimental figures (ROC, PR, MCC, latency, score distributions)
 
-> **Experimental Pipeline & Code:** Data sanitization scripts, PCAP prefix parsers, Optuna hyperparameter search, and sanity-check notebooks are available in the companion experimental repository: [`arinabilan/Taller_Investigacion`](https://github.com/arinabilan/Taller_Investigacion).
+> **Experimental Pipeline & Code:** Data sanitization scripts, PCAP prefix parsers, Optuna hyperparameter search, and sanity-check notebooks are available in the companion experimental repository: [`arinabilan/ton-iot-early-nids-benchmark`](https://github.com/arinabilan/ton-iot-early-nids-benchmark).
 
 ---
 
